@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Environment files (keep .env.example)
+.env
+.env.*
+!.env.example
+
+# Temporary Docker archives & extracted layers
+*.tar
+leaky-layers/
