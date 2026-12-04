@@ -1,0 +1,55 @@
+name: Manual Deploy Tag to Pages
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Git tag to deploy
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: deploy
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout requested tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+
+      - name: Verify input is an existing Git tag
+        env:
+          TARGET_TAG: ${{ inputs.tag }}
+        run: |
+          git show-ref --tags --verify --quiet "refs/tags/${TARGET_TAG}"
+
+      - name: Prepare static site with tag version
+        env:
+          TARGET_TAG: ${{ inputs.tag }}
+        run: |
+          mkdir -p _site
+          cp -r part2/site/. _site/
+          sed -i "s|__VERSION__|${TARGET_TAG}|g" _site/index.html
+          grep -F "${TARGET_TAG}" _site/index.html
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
