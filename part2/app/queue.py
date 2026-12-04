@@ -6,12 +6,12 @@ with a temporary directory, and do not start Docker.
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 import fcntl
 import os
-from pathlib import Path
 import tempfile
-from typing import Iterator
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
 
 
 @contextmanager
@@ -58,7 +58,7 @@ def join(path: str | Path, name: str) -> int:
     name contains a newline.
     """
     if not isinstance(name, str):
-        raise ValueError("name must be a string")
+        raise ValueError("name must be a string")  # noqa: TRY004 -- join() contract and HTTP 400 handler expect ValueError for invalid name
 
     if "\n" in name or "\r" in name:
         raise ValueError("name must not contain newlines")
