@@ -1,0 +1,193 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches:
+      - "**"
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Lint Dockerfile with hadolint
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: part2/Dockerfile
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Lint Python code with ruff
+        run: |
+          python -m pip install --upgrade pip
+          pip install ruff
+          ruff check part2/app
+
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run pytest
+        run: |
+          cd part2
+          python -m pip install -r requirements-dev.txt
+          pytest
+
+  build:
+    name: build
+    needs: [lint, test]
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      image: ${{ steps.meta.outputs.image }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute version tag and image name
+        id: meta
+        run: |
+          EXISTING_TAG=$(git tag --points-at HEAD --list 'v*' | sort -V | head -n 1)
+          if [ -n "$EXISTING_TAG" ]; then
+            VERSION="$EXISTING_TAG"
+          else
+            COMMIT_DATE=$(TZ=UTC git show -s --format=%cd --date=format-local:%Y.%m.%d HEAD)
+            SHORT_SHA=$(git rev-parse --short=7 HEAD)
+            VERSION="v${COMMIT_DATE}-${SHORT_SHA}"
+          fi
+          OWNER_LC=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/${OWNER_LC}/lab-queue" >> "$GITHUB_OUTPUT"
+
+      - name: Build Docker image
+        run: |
+          docker build -t "${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.version }}" ./part2
+
+      - name: Save image tar for push job
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          docker save -o /tmp/lab-queue.tar "${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.version }}"
+
+      - name: Upload built image artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: lab-queue-image
+          path: /tmp/lab-queue.tar
+          retention-days: 1
+
+  push:
+    name: push
+    needs: [build]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Download built image artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: lab-queue-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: docker load -i /tmp/lab-queue.tar
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tag latest and push to ghcr.io
+        env:
+          IMAGE: ${{ needs.build.outputs.image }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          docker tag "${IMAGE}:${VERSION}" "${IMAGE}:latest"
+          docker push "${IMAGE}:${VERSION}"
+          docker push "${IMAGE}:latest"
+
+  pages:
+    name: pages
+    needs: [build]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare static site with version
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          mkdir -p _site
+          cp -r part2/site/. _site/
+          sed -i "s/__VERSION__/${VERSION}/g" _site/index.html
+          grep -F "${VERSION}" _site/index.html
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+  tag:
+    name: tag
+    needs: [push, pages]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Create and push annotated tag if missing
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          if git tag --points-at HEAD --list 'v*' | grep -q .; then
+            echo "Commit $(git rev-parse HEAD) already has a version tag; skipping tag creation."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          SHA=$(git rev-parse HEAD)
+          git tag -a "$VERSION" -m "Release $VERSION (commit $SHA)"
+          git push origin "$VERSION"
