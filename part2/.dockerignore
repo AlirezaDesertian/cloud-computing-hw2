@@ -16,4 +16,4 @@ pytest.ini
 README.md
 compose.yaml
 Dockerfile
-.dockerignore
+.dockerignorecaddy

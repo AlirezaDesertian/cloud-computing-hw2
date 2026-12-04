@@ -6,7 +6,46 @@ with a temporary directory, and do not start Docker.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+import fcntl
+import os
 from pathlib import Path
+import tempfile
+from typing import Iterator
+
+
+@contextmanager
+def _queue_lock(file_path: Path) -> Iterator[None]:
+    lock_path = file_path.parent / "queue.lock"
+    with open(lock_path, "a+", encoding="utf-8") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+def _atomic_write(file_path: Path, text: str) -> None:
+    tmp_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=file_path.parent,
+            prefix=f".{file_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp_file:
+            tmp_path = tmp_file.name
+            tmp_file.write(text)
+        os.replace(tmp_path, file_path)
+    except BaseException:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        raise
 
 
 def join(path: str | Path, name: str) -> int:
@@ -31,14 +70,15 @@ def join(path: str | Path, name: str) -> int:
     file_path = Path(path)
     file_path.parent.mkdir(parents=True, exist_ok=True)
 
-    lines: list[str] = []
-    if file_path.exists():
-        content = file_path.read_text(encoding="utf-8")
-        lines = [line for line in content.splitlines() if line]
+    with _queue_lock(file_path):
+        lines: list[str] = []
+        if file_path.exists():
+            content = file_path.read_text(encoding="utf-8")
+            lines = [line for line in content.splitlines() if line]
 
-    lines.append(cleaned)
-    file_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return len(lines)
+        lines.append(cleaned)
+        _atomic_write(file_path, "\n".join(lines) + "\n")
+        return len(lines)
 
 
 def take(path: str | Path) -> str:
@@ -47,16 +87,20 @@ def take(path: str | Path) -> str:
     Raise LookupError when the file is missing or has no names.
     """
     file_path = Path(path)
-    if not file_path.exists():
+    if not file_path.parent.exists():
         raise LookupError("queue is empty")
 
-    content = file_path.read_text(encoding="utf-8")
-    lines = [line for line in content.splitlines() if line]
-    if not lines:
-        raise LookupError("queue is empty")
+    with _queue_lock(file_path):
+        if not file_path.exists():
+            raise LookupError("queue is empty")
 
-    first = lines[0]
-    rest = lines[1:]
-    new_content = ("\n".join(rest) + "\n") if rest else ""
-    file_path.write_text(new_content, encoding="utf-8")
-    return first
+        content = file_path.read_text(encoding="utf-8")
+        lines = [line for line in content.splitlines() if line]
+        if not lines:
+            raise LookupError("queue is empty")
+
+        first = lines[0]
+        rest = lines[1:]
+        new_content = ("\n".join(rest) + "\n") if rest else ""
+        _atomic_write(file_path, new_content)
+        return first

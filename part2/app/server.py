@@ -22,6 +22,9 @@ from app.queue import join, take
 
 
 class QueueServer(ThreadingHTTPServer):
+    request_queue_size = 256
+    daemon_threads = True
+
     def __init__(self, server_address: tuple[str, int], queue_file: Path) -> None:
         self.queue_file = queue_file
         super().__init__(server_address, QueueHandler)
