@@ -1,0 +1,12 @@
+:80 {
+	reverse_proxy {
+		dynamic a app 8000 {
+			refresh 2s
+			versions ipv4
+		}
+		lb_policy round_robin
+	}
+	log {
+		output stdout
+	}
+}
